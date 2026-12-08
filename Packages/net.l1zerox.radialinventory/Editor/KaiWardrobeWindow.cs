@@ -82,9 +82,7 @@ namespace YagihataItems.RadialInventorySystemV4
                 EditorTab builder = data.MenuMode == RIS.MenuModeType.Simple ? (EditorTab)new TabSimple() : data.MenuMode == RIS.MenuModeType.Basic ? (EditorTab)new TabBasic() : new TabAdvanced();
                 var errors = builder.CheckErrors(ref data);
                 if (errors.Length > 0) throw new InvalidOperationException(string.Join("\n", errors));
-                KaiPreflight.Require(data);
-                data.SaveToJson();
-                builder.ApplyToAvatar(ref data);
+                MainWindow.ApplySettings(builder, ref data);
                 status = "衣装の切替とメニューを生成しました。シーンを保存してください。";
             });
             int cost = KaiPreflight.Cost(data);

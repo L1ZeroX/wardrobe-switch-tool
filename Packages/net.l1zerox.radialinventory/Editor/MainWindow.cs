@@ -28,6 +28,17 @@ namespace YagihataItems.RadialInventorySystemV4
         private GUIStyle countBarStyleR;
         private VRCAvatarDescriptor avatarRoot = null;
         private Avatar risAvatar = null;
+        internal static void ApplySettings(EditorTab tab, ref Avatar data)
+        {
+            KaiPreflight.Require(data);
+            data.SaveToJson();
+            tab.ApplyToAvatar(ref data);
+        }
+        private void ApplyCurrentAvatar()
+        {
+            if (tabItems.TryGetValue(risAvatar.MenuMode, out var tab))
+                ApplySettings(tab, ref risAvatar);
+        }
         public static Avatar CurrentAvatar(GameObject root=null)
         {
             return Resources.FindObjectsOfTypeAll<MainWindow>().Select(w=>w.risAvatar)
@@ -331,9 +342,11 @@ namespace YagihataItems.RadialInventorySystemV4
                             {
                                 if (GUILayout.Button(new GUIContent(RISStrings.GetString("attach"), "衣装設定・画像・Expressionsメニューをアバターへ反映します。"), KaiEditorUI.Button))
                                 {
-                                    risAvatar.SaveToJson();
-                                    if (tabItems.ContainsKey(risAvatar.MenuMode))
-                                        tabItems[risAvatar.MenuMode].ApplyToAvatar(ref risAvatar);
+                                    try { ApplyCurrentAvatar(); }
+                                    catch (InvalidOperationException error)
+                                    {
+                                        EditorUtility.DisplayDialog("衣装設定を適用できません", error.Message, "OK");
+                                    }
                                 }
                             }
                             if (GUILayout.Button(new GUIContent(RISStrings.GetString("detach"), "このツールによるアバターへの適用を解除します。"), KaiEditorUI.Button))

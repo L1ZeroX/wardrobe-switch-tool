@@ -128,27 +128,76 @@ namespace YagihataItems.RadialInventorySystemV4
             if (motion is AnimationClip clip) yield return clip;
             if (motion is BlendTree tree) foreach (var child in tree.children) foreach (var c in Clips(child.motion)) yield return c;
         }
-        static bool Writes(AnimationClip clip, Link link, Transform root) => AnimationUtility.GetCurveBindings(clip).Any(b => b.type == typeof(SkinnedMeshRenderer) && b.path == AnimationUtility.CalculateTransformPath(link.Renderer.transform, root) && b.propertyName == "blendShape." + link.Shape);
-        public static void Validate(Avatar data)
+        static IEnumerable<(AnimationClip Clip, string Source)> ExistingAnimations(Avatar data)
         {
-            var links = Collect(data); var root = data.GetAvatarRoot();
+            var root = data.GetAvatarRoot();
+            var layers = root.baseAnimationLayers ?? Array.Empty<VRCAvatarDescriptor.CustomAnimLayer>();
+            var fx = layers.FirstOrDefault(l => l.type == VRCAvatarDescriptor.AnimLayerType.FX).animatorController as AnimatorController;
+            if (fx != null)
+                foreach (var layer in fx.layers.Where(l => !l.name.StartsWith("RIS", StringComparison.Ordinal)))
+                    foreach (var clip in States(layer.stateMachine).SelectMany(s => Clips(s.motion)).Distinct())
+                        yield return (clip, $"FX「{layer.name}」");
+
+            foreach (var group in data.Groups)
+                foreach (var prop in group.Props)
+                {
+                    var on = prop.EnableAnimation?.GetObject();
+                    var off = prop.DisableAnimation?.GetObject();
+                    var name = $"{group.Name} / {prop.GetPropName(data)}";
+                    if (on != null) yield return (on, $"衣装「{name}」のONアニメーション");
+                    if (off != null) yield return (off, $"衣装「{name}」のOFFアニメーション");
+                }
+        }
+
+        static string ValidationError(Avatar data, Link link, int group, IEnumerable<(AnimationClip Clip, string Source)> animations)
+        {
+            if (link?.Error != null) return link.Error;
+            if (link == null) return null;
+            var exclusive = data.MenuMode == RIS.MenuModeType.Basic ? (RIS.ExclusiveGroupType)group : link.Prop.ExclusiveGroup;
+            if (!KaiGroupSwitch.Enabled(data, group) && exclusive != RIS.ExclusiveGroupType.None && data.GetExclusiveDisableClip(exclusive) != null)
+                return "独自の排他OFFアニメーションがあるため、この靴の連動をOFFにするかグループ内の排他を解除してください。";
+
+            string path = AnimationUtility.CalculateTransformPath(link.Renderer.transform, data.GetAvatarRoot().transform);
+            string property = "blendShape." + link.Shape;
+            foreach (var animation in animations)
+                if (AnimationUtility.GetCurveBindings(animation.Clip).Any(b =>
+                    b.type == typeof(SkinnedMeshRenderer) && b.path == path && b.propertyName == property))
+                    return $"「{path}」の「{link.Shape}」は{animation.Source}のクリップ「{animation.Clip.name}」でも操作されています。"
+                        + "既存の補正を使う場合はこの靴の連動をOFFにしてください。手動で連動する場合は、靴に合う別のシェイプを選ぶか、競合するクリップを調整してください。";
+            return null;
+        }
+
+        internal static string ValidationError(Avatar data, Prop source, Prop settings)
+        {
+            int group = data.Groups.FindIndex(g => g.Props.Contains(source));
+            if (group < 0) return "衣装が削除されています。調整画面を開き直してください。";
+            return ValidationError(data, Resolve(data, settings), group, ExistingAnimations(data));
+        }
+
+        internal static (Link Link, string Error) FirstIssue(Avatar data)
+        {
+            var links = Collect(data);
+            if (links.Count == 0) return (null, null);
+            // Invalid targets must be reported before reading any FX curves.
+            foreach (var link in links)
+                if (link.Error != null)
+                    return (link, link.Error);
+
+            var animations = ExistingAnimations(data).ToArray();
             foreach (var link in links)
             {
-                string error = link.Error;
-                var prop = link.Prop;
-                var exclusive = data.MenuMode == RIS.MenuModeType.Basic ? (RIS.ExclusiveGroupType)link.Group : prop.ExclusiveGroup;
-                if (error == null && !KaiGroupSwitch.Enabled(data, link.Group) && exclusive != RIS.ExclusiveGroupType.None && data.GetExclusiveDisableClip(exclusive) != null)
-                    error = "独自の排他OFFアニメーションがあるため、ヒール連動をOFFにするかグループ内の排他を解除してください。";
-                if (error != null) throw new InvalidOperationException("ヒール連動: " + prop.GetPropName(data) + " — " + error);
+                var error = ValidationError(data, link, link.Group, animations);
+                if (error != null) return (link, error);
             }
-            if (links.Count == 0 || root == null) return;
-            var layers = root.baseAnimationLayers ?? new VRCAvatarDescriptor.CustomAnimLayer[0];
-            var fx = layers.FirstOrDefault(l => l.type == VRCAvatarDescriptor.AnimLayerType.FX).animatorController as AnimatorController;
-            var clips = fx == null ? new List<AnimationClip>() : fx.layers.Where(l => !l.name.StartsWith("RIS", StringComparison.Ordinal)).SelectMany(l => States(l.stateMachine)).SelectMany(s => Clips(s.motion)).Distinct().ToList();
-            clips.AddRange(data.Groups.SelectMany(g => g.Props).SelectMany(p => new[] { p.EnableAnimation?.GetObject(), p.DisableAnimation?.GetObject() }).Where(c => c != null));
-            foreach (var link in links)
-                if (clips.Any(c => Writes(c, link, root.transform)))
-                    throw new InvalidOperationException("ヒール連動: " + link.Shape + " は既存のFX／衣装アニメーションでも操作されています。連動をOFFにするか別の対象を選んでください。");
+            return (null, null);
+        }
+
+        public static void Validate(Avatar data)
+        {
+            var issue = FirstIssue(data);
+            if (issue.Link != null)
+                throw new InvalidOperationException(
+                    $"ヒール連動: {data.Groups[issue.Link.Group].Name} / {issue.Link.Prop.GetPropName(data)} — {issue.Error}");
         }
         public static void Build(Avatar data, AnimatorController controller, string folder)
         {
@@ -238,10 +287,16 @@ namespace YagihataItems.RadialInventorySystemV4
                 int next = EditorGUILayout.Popup("連動", prop.KaiHeelMode, new[] { "自動（Shoesを検出）", "OFF", "手動指定" });
                 if (next != prop.KaiHeelMode)
                 {
-                    if (next == 2 && resolved?.Renderer != null && resolved.Error == null)
+                    var root = data.GetAvatarRoot();
+                    if (next == 2 && root != null && prop.KaiHeelRenderer?.GetObject(root.gameObject) == null)
                     {
-                        prop.KaiHeelRenderer = new GUIDPathPair<GameObject>(ObjectPathStateType.RelativeFromObject, resolved.Renderer.gameObject, data.GetAvatarRoot().gameObject);
-                        prop.KaiHeelShape = resolved.Shape;
+                        var renderers = Candidates(data).Select(c => c.Renderer).Distinct().ToArray();
+                        var suggested = resolved?.Renderer ?? (renderers.Length == 1 ? renderers[0] : null);
+                        if (suggested != null)
+                        {
+                            prop.KaiHeelRenderer = new GUIDPathPair<GameObject>(ObjectPathStateType.RelativeFromObject, suggested.gameObject, root.gameObject);
+                            prop.KaiHeelShape = resolved?.Renderer == suggested ? resolved.Shape : null;
+                        }
                     }
                     prop.KaiHeelMode = next;
                 }
@@ -275,7 +330,8 @@ namespace YagihataItems.RadialInventorySystemV4
                     }
                     if (renderer?.sharedMesh != null)
                     {
-                        var names = Enumerable.Range(0, renderer.sharedMesh.blendShapeCount).Select(renderer.sharedMesh.GetBlendShapeName).ToArray();
+                        var names = Enumerable.Range(0, renderer.sharedMesh.blendShapeCount)
+                            .Select(renderer.sharedMesh.GetBlendShapeName).OrderByDescending(IsHeelName).ToArray();
                         int current = Array.IndexOf(names, prop.KaiHeelShape) + 1;
                         int selected = EditorGUILayout.Popup("ブレンドシェイプ", current, new[] { "選択してください" }.Concat(names).ToArray());
                         if (selected != current) prop.KaiHeelShape = selected == 0 ? null : names[selected - 1];

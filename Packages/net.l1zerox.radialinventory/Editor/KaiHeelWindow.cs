@@ -34,12 +34,14 @@ namespace YagihataItems.RadialInventorySystemV4
             var changed = drafts.Where(p => Fields(p.Value) != initial[p.Key]).ToArray();
             if (Enabled != initialEnabled && Data.KaiExperimentalHeels != initialEnabled)
                 throw new InvalidOperationException("メイン画面で連動設定が変更されました。調整画面を開き直してください。");
+            bool enabledOnCommit = Enabled != initialEnabled ? Enabled : Data.KaiExperimentalHeels;
             foreach (var pair in changed)
             {
                 if (!Data.Groups.Any(g => g.Props.Contains(pair.Key))) throw new InvalidOperationException("編集中の衣装が削除されています。調整画面を開き直してください。");
                 if (Fields(pair.Key) != initial[pair.Key]) throw new InvalidOperationException("別の画面でヒール設定が変更されました。調整画面を開き直してください。");
-                var link = KaiHeelLink.Resolve(Data, pair.Value);
-                if (Enabled && link?.Error != null) throw new InvalidOperationException(pair.Key.GetPropName(Data) + ": " + link.Error);
+                var error = enabledOnCommit ? KaiHeelLink.ValidationError(Data, pair.Key, pair.Value)
+                    : pair.Value.KaiHeelMode == 2 ? KaiHeelLink.Resolve(Data, pair.Value)?.Error : null;
+                if (error != null) throw new InvalidOperationException(pair.Key.GetPropName(Data) + ": " + error);
             }
             // Validate every edit before writing any of them.
             foreach (var pair in changed)
@@ -62,7 +64,7 @@ namespace YagihataItems.RadialInventorySystemV4
         bool worn = true, feet = true, pending;
         float yaw = 35, pitch = -8, zoom = 1;
         double due;
-        string error, notice;
+        string previewError, settingsError, commitError, notice;
 
         public static void Open(Avatar data, Prop prop = null)
         {
@@ -71,14 +73,21 @@ namespace YagihataItems.RadialInventorySystemV4
             window.titleContent = new GUIContent("ヒール補正の調整");
             window.minSize = new Vector2(820, 620);
             window.session = new KaiHeelEditSession(data);
-            window.selected = prop ?? data.Groups.SelectMany(g => g.Props).FirstOrDefault(p => KaiHeelLink.Resolve(data, p) != null)
+            window.selected = prop ?? KaiHeelLink.FirstIssue(data).Link?.Prop
+                ?? data.Groups.SelectMany(g => g.Props).FirstOrDefault(p => KaiHeelLink.Resolve(data, p) != null)
                 ?? data.Groups.SelectMany(g => g.Props).FirstOrDefault();
             window.RequestPreview(); window.Show();
         }
         void OnEnable() { EditorApplication.update += UpdatePreview; }
         void OnDisable() { EditorApplication.update -= UpdatePreview; ClearPreview(); }
         void ClearPreview() { if (preview != null) DestroyImmediate(preview); preview = null; }
-        void RequestPreview() { pending = true; due = EditorApplication.timeSinceStartup + .18; Repaint(); }
+        void RequestPreview()
+        {
+            pending = true;
+            due = EditorApplication.timeSinceStartup + .18;
+            previewError = settingsError = commitError = null;
+            Repaint();
+        }
         void UpdatePreview()
         {
             if (!pending || EditorApplication.timeSinceStartup < due || EditorApplication.isCompiling || EditorApplication.isUpdating) return;
@@ -86,10 +95,12 @@ namespace YagihataItems.RadialInventorySystemV4
             if (session == null || selected == null) return;
             try
             {
-                var image = KaiThumbnail.PreviewHeel(session.Data, selected, session.Draft(selected), worn, feet, yaw, pitch, zoom);
-                ClearPreview(); preview = image; error = null;
+                var draft = session.Draft(selected);
+                if (session.Enabled) settingsError = KaiHeelLink.ValidationError(session.Data, selected, draft);
+                var image = KaiThumbnail.PreviewHeel(session.Data, selected, draft, worn, feet, yaw, pitch, zoom);
+                ClearPreview(); preview = image;
             }
-            catch (Exception ex) { ClearPreview(); error = ex.Message; }
+            catch (Exception ex) { ClearPreview(); if (ex.Message != settingsError) previewError = ex.Message; }
             Repaint();
         }
         public void CreateGUI() => KaiOneUIWindow.Build(this, "ヒール調整", "足元を見ながら、靴に合う補正値を調整", DrawContent);
@@ -107,8 +118,8 @@ namespace YagihataItems.RadialInventorySystemV4
                 {
                     scroll = EditorGUILayout.BeginScrollView(scroll);
                     EditorGUIUtility.labelWidth = 148;
-                    session.Enabled = EditorGUILayout.ToggleLeft("靴の着脱とヒール補正を連動する", session.Enabled);
                     EditorGUI.BeginChangeCheck();
+                    session.Enabled = EditorGUILayout.ToggleLeft("靴の着脱とヒール補正を連動する", session.Enabled);
                     int group = data.Groups.FindIndex(g => g.Props.Contains(selected));
                     var groupNames = data.Groups.Select((g, i) => (i + 1) + ": " + g.Name).ToArray();
                     int newGroup = EditorGUILayout.Popup("衣装グループ", group, groupNames);
@@ -140,7 +151,8 @@ namespace YagihataItems.RadialInventorySystemV4
                     EditorGUI.BeginChangeCheck();
                     feet = GUILayout.Toolbar(feet ? 0 : 1, new[] { "足元を拡大", "アバター全体" }, GUILayout.Height(28)) == 0;
                     worn = GUILayout.Toolbar(worn ? 0 : 1, new[] { "履いた状態（設定値）", "脱いだ状態（0）" }, GUILayout.Height(28)) == 0;
-                    float messages = (string.IsNullOrEmpty(error) ? 0 : 60) + (string.IsNullOrEmpty(notice) ? 0 : 40);
+                    float messages = (string.IsNullOrEmpty(settingsError ?? commitError ?? previewError) ? 0 : 60)
+                        + (string.IsNullOrEmpty(notice) ? 0 : 40);
                     var side = Mathf.Max(120, Mathf.Min(position.width - 386, position.height - 410 - messages));
                     var rect = GUILayoutUtility.GetRect(side, side, GUILayout.ExpandWidth(true));
                     EditorGUI.DrawRect(rect, new Color(.15f, .15f, .15f));
@@ -160,6 +172,7 @@ namespace YagihataItems.RadialInventorySystemV4
                     if (EditorGUI.EndChangeCheck()) RequestPreview();
                 }
             }
+            var error = commitError ?? settingsError ?? previewError;
             if (!string.IsNullOrEmpty(error)) EditorGUILayout.HelpBox(error, MessageType.Warning);
             if (!string.IsNullOrEmpty(notice)) EditorGUILayout.HelpBox(notice, MessageType.Info);
             EditorGUILayout.LabelField("反映後はメイン画面で「適用する」と設定の保存を行ってください。VRChatには再アップロードが必要です。", EditorStyles.wordWrappedMiniLabel);
@@ -171,10 +184,11 @@ namespace YagihataItems.RadialInventorySystemV4
                         try
                         {
                             session.Commit(); session = new KaiHeelEditSession(data);
+                            commitError = null;
                             notice = "メイン画面へ反映しました。「適用する」と設定の保存へ進んでください。";
                             foreach (var window in Resources.FindObjectsOfTypeAll<MainWindow>()) window.Repaint();
                         }
-                        catch (Exception ex) { error = ex.Message; }
+                        catch (InvalidOperationException ex) { commitError = ex.Message; }
                     }
                 if (GUILayout.Button("閉じる（未反映の変更を破棄）", GUILayout.Height(32))) Close();
             }

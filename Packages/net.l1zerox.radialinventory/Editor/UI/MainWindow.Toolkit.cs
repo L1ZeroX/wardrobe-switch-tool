@@ -378,8 +378,8 @@ namespace YagihataItems.RadialInventorySystemV4
             if(avatarRoot==null||EditorApplication.isPlaying)return;
             if(avatarRoot.GetComponent<Animator>()==null)throw new InvalidOperationException("対象アバターにAnimatorがありません。");
             var errors=tabItems[risAvatar.MenuMode].CheckErrors(ref risAvatar);if(errors.Length>0)throw new InvalidOperationException(string.Join("\n",errors));
-            KaiPreflight.Require(risAvatar);toolkitBusy=true;
-            try{risAvatar.SaveToJson();tabItems[risAvatar.MenuMode].ApplyToAvatar(ref risAvatar);UI<Label>("status").text="適用しました。シーンを保存してください。";}
+            toolkitBusy=true;
+            try{ApplyCurrentAvatar();UI<Label>("status").text="適用しました。シーンを保存してください。";}
             finally{toolkitBusy=false;}
         }
         void ExportToolkit()
